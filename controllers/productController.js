@@ -27,106 +27,131 @@ const getProducts = asyncHandler(async (req, res) => {
     color,
     sort,
     page = 1,
-    limit = 12,
+    limit = 16,
   } = req.query;
 
-  const query = {};
+  const andConditions = [];
 
   // Text search on name, description, category, or subcategory
   const searchTerm = search || keyword;
   if (searchTerm) {
-    query.$or = [
-      { name: { $regex: searchTerm, $options: 'i' } },
-      { description: { $regex: searchTerm, $options: 'i' } },
-      { category: { $regex: searchTerm, $options: 'i' } },
-      { categoryName: { $regex: searchTerm, $options: 'i' } },
-      { subcategory: { $regex: searchTerm, $options: 'i' } },
-    ];
+    andConditions.push({
+      $or: [
+        { name: { $regex: searchTerm, $options: 'i' } },
+        { description: { $regex: searchTerm, $options: 'i' } },
+        { category: { $regex: searchTerm, $options: 'i' } },
+        { categoryName: { $regex: searchTerm, $options: 'i' } },
+        { subcategory: { $regex: searchTerm, $options: 'i' } },
+      ],
+    });
   }
 
   // Category filter (supports slug 'oversized', 'graphic' or ID)
   if (category && category !== 'all') {
     if (typeof category === 'string' && category.includes(',')) {
       const categories = category.split(',').map((c) => c.trim().toLowerCase());
-      query.category = { $in: categories };
+      andConditions.push({ category: { $in: categories } });
     } else if (category.match(/^[0-9a-fA-F]{24}$/)) {
-      query.category = category;
+      andConditions.push({ category });
     } else {
-      query.$or = [
-        { category: { $regex: new RegExp(`^${category}$`, 'i') } },
-        { categoryName: { $regex: new RegExp(`^${category}$`, 'i') } },
-      ];
+      andConditions.push({
+        $or: [
+          { category: { $regex: new RegExp(`^${category}$`, 'i') } },
+          { categoryName: { $regex: new RegExp(`^${category}$`, 'i') } },
+          { categoryLabel: { $regex: new RegExp(`^${category}$`, 'i') } },
+        ],
+      });
     }
   }
 
   // Subcategory filter
   if (subcategory && subcategory !== 'all') {
-    const subcategories = subcategory.split(',').map((s) => s.trim().toLowerCase());
-    query.subcategory = subcategories.length > 1 ? { $in: subcategories } : { $regex: new RegExp(`^${subcategories[0]}$`, 'i') };
+    const subcategories = subcategory.split(',').map((s) => s.trim()).filter(Boolean);
+    if (subcategories.length > 0) {
+      andConditions.push({
+        subcategory: { $in: subcategories.map((s) => new RegExp(s, 'i')) },
+      });
+    }
   }
 
   // Theme filter
   if (theme) {
-    const themes = theme.split(',').map((t) => t.trim());
-    query.theme = { $in: themes.map((t) => new RegExp(`^${t}$`, 'i')) };
+    const themes = theme.split(',').map((t) => t.trim()).filter(Boolean);
+    if (themes.length > 0) {
+      andConditions.push({ theme: { $in: themes.map((t) => new RegExp(`^${t}$`, 'i')) } });
+    }
   }
 
   // Fit filter
   if (fit) {
-    const fits = fit.split(',').map((f) => f.trim());
-    query.fit = { $in: fits.map((f) => new RegExp(f, 'i')) };
+    const fits = fit.split(',').map((f) => f.trim()).filter(Boolean);
+    if (fits.length > 0) {
+      andConditions.push({ fit: { $in: fits.map((f) => new RegExp(f, 'i')) } });
+    }
   }
 
   // Material filter
   if (material) {
-    const materials = material.split(',').map((m) => m.trim());
-    query.material = { $in: materials.map((m) => new RegExp(m, 'i')) };
+    const materials = material.split(',').map((m) => m.trim()).filter(Boolean);
+    if (materials.length > 0) {
+      andConditions.push({ material: { $in: materials.map((m) => new RegExp(m, 'i')) } });
+    }
   }
 
   // Price range filter
   if (minPrice || maxPrice) {
-    query.price = {};
-    if (minPrice) query.price.$gte = Number(minPrice);
-    if (maxPrice) query.price.$lte = Number(maxPrice);
+    const priceFilter = {};
+    if (minPrice) priceFilter.$gte = Number(minPrice);
+    if (maxPrice) priceFilter.$lte = Number(maxPrice);
+    andConditions.push({ price: priceFilter });
   }
 
   // Stock filter
   if (inStock === 'true' || inStock === true) {
-    query.stock = { $gt: 0 };
+    andConditions.push({ stock: { $gt: 0 } });
   }
 
   // Active/Inactive filter (Public only sees active products)
   if (req.query.status === 'all') {
     // Admin query for all products
   } else if (req.query.status === 'inactive') {
-    query.isActive = false;
+    andConditions.push({ isActive: false });
   } else {
-    query.isActive = true;
+    andConditions.push({ isActive: true });
   }
 
   // Badges / Flags
   if (req.query.badge) {
-    const badges = req.query.badge.split(',').map((b) => b.trim());
-    query.badge = { $in: badges.map((b) => new RegExp(`^${b}$`, 'i')) };
+    const badges = req.query.badge.split(',').map((b) => b.trim()).filter(Boolean);
+    if (badges.length > 0) {
+      andConditions.push({ badge: { $in: badges.map((b) => new RegExp(`^${b}$`, 'i')) } });
+    }
   }
-  if (isFeatured === 'true') query.isFeatured = true;
-  if (isBestseller === 'true') query.isBestseller = true;
-  if (isNewArrival === 'true') query.isNewArrival = true;
+  if (isFeatured === 'true') andConditions.push({ isFeatured: true });
+  if (isBestseller === 'true') andConditions.push({ isBestseller: true });
+  if (isNewArrival === 'true') andConditions.push({ isNewArrival: true });
 
   // Size filter
   if (size) {
     const sizeList = Array.isArray(size) ? size : size.split(',');
-    query.sizes = { $in: sizeList.map((s) => s.trim().toUpperCase()) };
+    andConditions.push({ sizes: { $in: sizeList.map((s) => s.trim().toUpperCase()) } });
   }
 
   // Color filter
   if (color) {
-    const colorList = Array.isArray(color) ? color : color.split(',');
-    query.$or = [
-      { 'colors.name': { $in: colorList.map((c) => new RegExp(`^${c}$`, 'i')) } },
-      { colors: { $in: colorList.map((c) => new RegExp(`^${c}$`, 'i')) } },
-    ];
+    const colorList = (Array.isArray(color) ? color : color.split(',')).map((c) => c.trim()).filter(Boolean);
+    if (colorList.length > 0) {
+      andConditions.push({
+        $or: [
+          { 'colors.name': { $in: colorList.map((c) => new RegExp(c, 'i')) } },
+          { colors: { $in: colorList.map((c) => new RegExp(c, 'i')) } },
+          { 'variants.color': { $in: colorList.map((c) => new RegExp(c, 'i')) } },
+        ],
+      });
+    }
   }
+
+  const query = andConditions.length === 1 ? andConditions[0] : andConditions.length > 1 ? { $and: andConditions } : {};
 
   // Sorting
   let sortBy = { createdAt: -1 }; // Default: Newest first
@@ -135,14 +160,32 @@ const getProducts = asyncHandler(async (req, res) => {
   if (sort === 'rating') sortBy = { rating: -1, numReviews: -1 };
   if (sort === 'bestseller' || sort === 'bestsellers') sortBy = { isBestseller: -1, rating: -1 };
 
-  // Pagination
-  const pageSize = Number(limit);
-  const pageNumber = Number(page);
+  // Pagination (default 16 per page)
+  const pageSize = Math.min(Math.max(Number(limit) || 16, 1), 100);
+  const pageNumber = Math.max(Number(page) || 1, 1);
   const skip = (pageNumber - 1) * pageSize;
 
-  // In-Memory RAM Cache check for high-frequency default catalog queries (e.g. limit=50)
-  const isGeneralCatalog = !keyword && !search && !category && !subcategory && !theme && !fit && !material && !minPrice && !maxPrice && !color && pageNumber === 1;
-  const cacheKey = isGeneralCatalog ? `products_catalog_${pageSize}_${sort || 'latest'}_${req.query.status || 'active'}` : null;
+  // In-Memory RAM Cache check for high-frequency unfiltered catalog pages
+  const isGeneralCatalog =
+    !keyword &&
+    !search &&
+    !category &&
+    !subcategory &&
+    !theme &&
+    !fit &&
+    !material &&
+    !minPrice &&
+    !maxPrice &&
+    !inStock &&
+    !isFeatured &&
+    !isBestseller &&
+    !isNewArrival &&
+    !req.query.badge &&
+    !size &&
+    !color;
+  const cacheKey = isGeneralCatalog
+    ? `products_catalog_p${pageNumber}_l${pageSize}_${sort || 'latest'}_${req.query.status || 'active'}`
+    : null;
 
   if (cacheKey) {
     const cached = apiCache.get(cacheKey);
